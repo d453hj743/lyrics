@@ -1,27 +1,60 @@
-export interface GitHubFile {
-  name: string;
-  path: string;
-  download_url: string;
-  type: string;
+import manifest from 'virtual:lyrics-manifest';
+import type { SongSummary } from './utils/metadata';
+
+export type { SongSummary };
+
+const localMarkdownModules = import.meta.glob<string>(['../*.md', '!../README.md'], {
+  query: '?raw',
+  import: 'default',
+});
+
+const contentCache = new Map<string, string>();
+
+/**
+ * Returns the build-time indexed list of songs with extracted metadata.
+ */
+export function getLyricsList(): SongSummary[] {
+  return manifest;
 }
 
-const OWNER = "d453hj743";
-const REPO = "lyrics";
-const BASE_URL = `https://api.github.com/repos/${OWNER}/${REPO}/contents`;
+/**
+ * Checks whether a song's markdown content is already cached in memory.
+ */
+export function getCachedLyricsContent(fileName: string): string | undefined {
+  return contentCache.get(fileName);
+}
 
-export async function fetchLyricsList(): Promise<GitHubFile[]> {
-  const response = await fetch(BASE_URL);
-  if (!response.ok) throw new Error("Failed to fetch lyrics list");
-  const data: GitHubFile[] = await response.json();
-  
-  // Filter for markdown files and exclude README.md
-  return data.filter(
-    (file) => file.name.endsWith(".md") && file.name.toLowerCase() !== "readme.md"
+/**
+ * Loads raw markdown content for a song from local Vite bundles with in-memory caching
+ * and cancellation support.
+ */
+export async function fetchLyricsContent(
+  fileName: string,
+  signal?: AbortSignal
+): Promise<string> {
+  if (signal?.aborted) {
+    throw new DOMException('Request aborted', 'AbortError');
+  }
+
+  const cached = contentCache.get(fileName);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const entry = Object.entries(localMarkdownModules).find(
+    ([modulePath]) => modulePath.split('/').pop() === fileName
   );
-}
 
-export async function fetchLyricsContent(downloadUrl: string): Promise<string> {
-  const response = await fetch(downloadUrl);
-  if (!response.ok) throw new Error("Failed to fetch lyrics content");
-  return await response.text();
+  if (!entry) {
+    throw new Error(`找不到歌詞檔案：${fileName}`);
+  }
+
+  const text = await entry[1]();
+
+  if (signal?.aborted) {
+    throw new DOMException('Request aborted', 'AbortError');
+  }
+
+  contentCache.set(fileName, text);
+  return text;
 }
