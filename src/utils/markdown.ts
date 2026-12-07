@@ -45,6 +45,45 @@ function stripTrailingDivider(text: string): string {
   return text.replace(/\n+-{3,}\s*$/, '').trim();
 }
 
+function isStructuralLyricsLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return true;
+  if (/^#{1,6}\s+/.test(trimmed)) return true;
+  if (/^-{3,}$/.test(trimmed)) return true;
+  if (/^```/.test(trimmed)) return true;
+  if (/^\|/.test(trimmed)) return true;
+  return false;
+}
+
+/**
+ * Ensures consecutive lyric lines inside a `## 完整歌詞` section render line-by-line
+ * by adding Markdown hard line breaks (`  `) between adjacent lyric lines.
+ */
+export function preserveLyricsLineBreaks(section: string): string {
+  const lines = section.split('\n');
+  let inCodeBlock = false;
+
+  return lines
+    .map((line, index) => {
+      const trimmed = line.trim();
+      if (/^```/.test(trimmed)) {
+        inCodeBlock = !inCodeBlock;
+        return line;
+      }
+      if (inCodeBlock || index === 0 || isStructuralLyricsLine(line)) {
+        return line;
+      }
+
+      const nextLine = lines[index + 1];
+      if (nextLine !== undefined && !isStructuralLyricsLine(nextLine)) {
+        return `${line.replace(/[ \t]+$/, '')}  `;
+      }
+
+      return line;
+    })
+    .join('\n');
+}
+
 /**
  * Splits a lyrics analysis markdown document into metadata and view-mode slices.
  */
@@ -77,22 +116,38 @@ export function parseMarkdownSections(raw: string, fallbackId: string): ParsedLy
   const sectionMatches = Array.from(bodyMarkdown.matchAll(/^##\s+(.+)$/gm));
   let lyricsOnlyMarkdown = '';
   const summaryParts: string[] = [];
+  const rebuiltParts: string[] = [];
+  let cursor = 0;
 
   for (let i = 0; i < sectionMatches.length; i++) {
     const current = sectionMatches[i];
     const start = current.index ?? 0;
     const end = i + 1 < sectionMatches.length ? (sectionMatches[i + 1].index ?? bodyMarkdown.length) : bodyMarkdown.length;
     const headingText = current[1].trim();
-    const slice = bodyMarkdown.slice(start, end);
+    let slice = bodyMarkdown.slice(start, end);
 
-    if (!lyricsOnlyMarkdown && /^完整歌詞/.test(headingText)) {
-      lyricsOnlyMarkdown = stripTrailingDivider(slice);
+    if (start > cursor) {
+      rebuiltParts.push(bodyMarkdown.slice(cursor, start));
+    }
+
+    if (/^完整歌詞/.test(headingText)) {
+      slice = preserveLyricsLineBreaks(slice);
+      if (!lyricsOnlyMarkdown) {
+        lyricsOnlyMarkdown = stripTrailingDivider(slice);
+      }
     } else if (/^(?:完整文法與意象總結|文法整理|文法與意象總結)/.test(headingText)) {
       summaryParts.push(stripTrailingDivider(slice));
     }
+
+    rebuiltParts.push(slice);
+    cursor = end;
   }
 
-  const fullMarkdown = bodyMarkdown.trim();
+  if (cursor < bodyMarkdown.length) {
+    rebuiltParts.push(bodyMarkdown.slice(cursor));
+  }
+
+  const fullMarkdown = (sectionMatches.length > 0 ? rebuiltParts.join('') : bodyMarkdown).trim();
   const summaryMarkdown = summaryParts.join('\n\n').trim();
 
   return {
